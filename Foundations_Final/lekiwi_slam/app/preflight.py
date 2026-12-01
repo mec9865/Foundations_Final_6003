@@ -2,7 +2,7 @@
 """Check that everything needed for a mapping run is in place. Nothing moves.
 
     python app/preflight.py           # build, files, Python packages, display, ORB-SLAM3 smoke test
-    python app/preflight.py --robot   # also check the network path to the Pi (lekiwi_host running)
+    python app/preflight.py --robot   # also talk to the robot: USB board (motors stay off) or lekiwi_host
     python app/preflight.py --quick   # skip the ORB-SLAM3 smoke test (it loads the vocabulary, ~30 s)
 
 Exit code 1 if anything FAILs.
@@ -88,10 +88,11 @@ def check_python():
         report("FAIL", "opencv missing", "pip install -r requirements.txt")
     try:
         from robot_io import _import_lerobot
-        _import_lerobot()
-        report("PASS", "LeRobot LeKiwi client importable")
+        what = "LeKiwi (USB)" if C.LEKIWI_PORT else "LeKiwi client"
+        _import_lerobot(direct=bool(C.LEKIWI_PORT))
+        report("PASS", f"LeRobot {what} importable")
     except SystemExit as e:
-        report("FAIL", "LeRobot LeKiwi client not importable", str(e))
+        report("FAIL", f"LeRobot {what} not importable", str(e))
 
 
 def check_display():
@@ -103,10 +104,36 @@ def check_display():
 
 
 def check_config():
-    if C.LEKIWI_IP:
-        report("PASS", f"LEKIWI_IP = {C.LEKIWI_IP}")
+    if C.LEKIWI_PORT:
+        if not os.path.exists(C.LEKIWI_PORT):
+            report("FAIL", f"LEKIWI_PORT {C.LEKIWI_PORT} does not exist",
+                   "plug in the controller board's USB cable; list boards with: ls /dev/serial/by-id/")
+        elif not os.access(C.LEKIWI_PORT, os.R_OK | os.W_OK):
+            report("FAIL", f"no permission to use {C.LEKIWI_PORT}",
+                   "FOR26 HW-Bringup page 2: sudo usermod -aG dialout $USER, then log out and in")
+        else:
+            report("PASS", f"LEKIWI_PORT = {C.LEKIWI_PORT} (USB to the controller board)")
+    elif C.LEKIWI_IP:
+        report("PASS", f"LEKIWI_IP = {C.LEKIWI_IP} (lekiwi_host on a Pi)")
     else:
-        report("FAIL", "LEKIWI_IP not set", "edit app/config.py")
+        report("FAIL", "neither LEKIWI_PORT nor LEKIWI_IP is set",
+               "edit app/config.py: LEKIWI_PORT from ls /dev/serial/by-id/ (course setup)")
+    cam = str(C.FRONT_CAMERA)
+    if cam == "lekiwi":
+        if C.LEKIWI_PORT:
+            report("FAIL", "FRONT_CAMERA = 'lekiwi' needs lekiwi_host, but LEKIWI_PORT is set",
+                   "plug the camera into this computer and set FRONT_CAMERA = 'usb:0'")
+        else:
+            report("PASS", "FRONT_CAMERA = 'lekiwi' (camera plugged into the Pi)")
+    elif cam.startswith("usb:") and cam[4:].isdigit():
+        dev = f"/dev/video{cam[4:]}"
+        if os.path.exists(dev):
+            report("PASS", f"FRONT_CAMERA = {cam!r}: {dev} present (camera on this computer)")
+        else:
+            report("FAIL", f"FRONT_CAMERA = {cam!r} but {dev} does not exist",
+                   "plug the camera into the laptop; list cameras with: v4l2-ctl --list-devices")
+    else:
+        report("FAIL", f"FRONT_CAMERA = {cam!r} is not 'lekiwi' or 'usb:N'", "edit app/config.py")
     if C.mount_known():
         report("PASS", f"camera mount: h={C.CAM_HEIGHT_M} m, tilt={C.CAM_TILT_DEG} deg, x={C.CAM_OFFSET_X_M} m")
     else:
@@ -115,8 +142,26 @@ def check_config():
         report("WARN", "ODOM_FACTOR_Y is still 1.0 (not measured)", "python app/check_base.py --axis y")
 
 
+def check_robot_usb():
+    """Open the board with the motors OFF and read the servos once. Nothing moves."""
+    if not (C.LEKIWI_PORT and os.path.exists(C.LEKIWI_PORT)):
+        return
+    try:
+        from robot_io import LeKiwiIO
+        io = LeKiwiIO(dry_run=True)
+        io.connect()
+        arm = ", ".join(f"{k[4:-4]} {v:.0f}" for k, v in io.arm_hold.items())
+        io.disconnect()
+        report("PASS", f"LeKiwi servos answer (calibration '{C.LEKIWI_ID}'); arm: {arm}")
+    except SystemExit as e:
+        report("FAIL", "LeKiwi over USB", str(e))
+    except Exception as e:
+        report("FAIL", f"LeKiwi over USB: {type(e).__name__}: {e}",
+               "is the 12 V power switch on? is another program (robot_node, lerobot-*) using the board?")
+
+
 def check_robot_network():
-    if not C.LEKIWI_IP:
+    if C.LEKIWI_PORT or not C.LEKIWI_IP:
         return
     if shutil.which("ping"):
         ok = subprocess.run(["ping", "-c", "1", "-W", "2", C.LEKIWI_IP], capture_output=True).returncode == 0
@@ -149,7 +194,8 @@ def check_slam_smoke():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--robot", action="store_true", help="also check the network path to the Pi")
+    ap.add_argument("--robot", action="store_true",
+                    help="also talk to the robot (USB: motors stay off; or the network path to lekiwi_host)")
     ap.add_argument("--quick", action="store_true", help="skip the ORB-SLAM3 smoke test")
     a = ap.parse_args()
     print(f"Python {sys.version.split()[0]} at {sys.executable}\n")
@@ -159,6 +205,7 @@ def main():
     check_display()
     check_config()
     if a.robot:
+        check_robot_usb()
         check_robot_network()
     if not a.quick:
         check_slam_smoke()

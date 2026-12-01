@@ -15,11 +15,28 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WS="${WS:-$HOME/slam_ws}"
 JOBS="${JOBS:-$(nproc)}"
 
+# Build with the system toolchain, not conda's. A LeRobot conda env can ship CMake 4.x,
+# which failed to find the system OpenGL and rejects the old cmake_minimum_required()
+# in ORB-SLAM3's Thirdparty libs. Drop every conda directory from PATH for this script.
+CONDA_ROOT=""
+[ -n "${CONDA_EXE:-}" ] && CONDA_ROOT="$(dirname "$(dirname "$CONDA_EXE")")"
+for root in "${CONDA_PREFIX:-}" "$CONDA_ROOT"; do
+  [ -n "$root" ] || continue
+  PATH="$(printf '%s' "$PATH" | tr ':' '\n' | awk -v r="$root" 'index($0, r) != 1' | paste -sd: -)"
+done
+export PATH
+unset CONDA_PREFIX CMAKE_PREFIX_PATH
+export CMAKE_POLICY_VERSION_MINIMUM=3.5   # harmless on CMake 3.x; needed if CMake 4 is used
+# GCC 13+ (Ubuntu 24.04) no longer pulls in <cstdint> transitively; Pangolin v0.8 relied
+# on that ("'uint8_t' was not declared"). Force it into every C++ file. CMake reads CXXFLAGS
+# only on a fresh configure, so a failed build dir must be deleted before re-running.
+export CXXFLAGS="${CXXFLAGS:-} -include cstdint"
+
 echo "== Installing system packages"
 sudo apt-get update
 sudo apt-get install -y build-essential cmake git pkg-config \
   libeigen3-dev libopencv-dev libboost-serialization-dev libboost-dev libssl-dev \
-  libglew-dev libgl1-mesa-dev libegl1-mesa-dev libepoxy-dev libwayland-dev libxkbcommon-dev wayland-protocols \
+  libglew-dev libgl1-mesa-dev libgl-dev libopengl-dev libglx-dev libegl1-mesa-dev libepoxy-dev libwayland-dev libxkbcommon-dev wayland-protocols \
   python3-dev python3-pip python3-venv \
   gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-plugins-base gstreamer1.0-libav v4l-utils
 
@@ -29,6 +46,12 @@ cd "$WS"
 echo "== Pangolin v0.8"
 if [ ! -d Pangolin ]; then
   git clone --branch v0.8 --depth 1 https://github.com/stevenlovegrove/Pangolin.git
+fi
+# A build dir configured by a different cmake (e.g. conda's) can't be reused.
+if [ -f Pangolin/build/CMakeCache.txt ] && \
+   { ! grep -qx "CMAKE_COMMAND:INTERNAL=$(command -v cmake)" Pangolin/build/CMakeCache.txt || \
+     ! grep -q "include cstdint" Pangolin/build/CMakeCache.txt; }; then
+  rm -rf Pangolin/build
 fi
 cmake -S Pangolin -B Pangolin/build -DCMAKE_BUILD_TYPE=Release -DBUILD_EXAMPLES=OFF -DBUILD_TESTS=OFF
 cmake --build Pangolin/build -j"$JOBS"

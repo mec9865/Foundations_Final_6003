@@ -3,11 +3,21 @@
 
   python app/map_run.py                      # robot: start-up strafe + scale, then drive with the keyboard
   python app/map_run.py --skip-startup       # robot, no automatic strafe (use SCALE_OVERRIDE or no metric map)
-  python app/map_run.py --source usb:0       # camera on this laptop, move it by hand (no robot)
+  python app/map_run.py --no-robot           # front camera only, move it by hand
+  python app/map_run.py --source usb:1       # another camera on this laptop, by hand (no robot)
   python app/map_run.py --source run1.mkv    # offline, recorded video
+
+The camera comes from FRONT_CAMERA in config.py: "usb:N" (plugged into this computer) or "lekiwi"
+(through lekiwi_host on a Pi). The motors are reached over USB (LEKIWI_PORT, the course setup) or
+through lekiwi_host (LEKIWI_IP). The robot is used whenever the source is the front camera,
+unless --no-robot is given.
+
+The window shows the camera feed with a live map panel beside it (top view of the map points,
+your path and the camera; press v for a side view). --viewer also opens ORB-SLAM3's own 3D viewer.
 
 Keys in the camera window (robot mode):
   w/s forward/back   a/d strafe left/right   q/e turn left/right   space stop   x or Esc finish
+  v  switch the map panel between top and side view (any mode)
 Ctrl-C in the terminal also stops the robot and saves.
 
 Outputs in runs/<timestamp>/: poses.csv, map_points.ply (SLAM units), KeyFrameTrajectory.txt,
@@ -28,6 +38,7 @@ import numpy as np
 import config as C
 import geometry as G
 from camera_source import open_source
+from map_view import MapView
 from slam_bridge import LOST, OK, SlamBridge, quat_to_R
 
 
@@ -42,8 +53,11 @@ class FinishRequested(Exception):
 class Session:
     """One loop step = read a frame, track it, send the base command, log, draw."""
 
-    def __init__(self, source, slam, robot, run_dir):
+    def __init__(self, source, slam, robot, run_dir, map_view=None):
         self.source, self.slam, self.robot = source, slam, robot
+        self.map_view = map_view       # map_view.MapView or None: live map panel beside the camera
+        self.scale = None              # metres per SLAM unit once known (labels the map panel)
+        self.paths = [[]]              # camera positions while tracking OK, one list per OK stretch
         self.phase = "start"
         self.last_pose = None
         self.key = -1
@@ -60,22 +74,32 @@ class Session:
         if self.robot is not None:
             self.robot.send(vx, vy, wz_deg)
         self.last_pose = pose
+        if pose.ok:
+            self.paths[-1].append(pose.t.copy())
+        elif self.paths[-1]:
+            self.paths.append([])          # tracking dropped: start a new path segment
         self.csv.writerow([f"{ts:.4f}", self.phase, pose.seq, pose.state, pose.n_points,
                            *(f"{v:.6f}" for v in pose.t), *(f"{v:.6f}" for v in pose.quat),
                            f"{vx:.3f}", f"{vy:.3f}", f"{wz_deg:.2f}"])
         self._draw(frame, pose, vx, vy, wz_deg)
         if self.key in (ord("x"), 27):
             raise FinishRequested()
+        if self.key == ord("v") and self.map_view is not None:
+            self.map_view.next_view()
         return pose
 
     def _draw(self, frame, pose, vx, vy, wz):
-        img = frame.copy()
+        img = frame.copy() if frame.ndim == 3 else cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
         color = (0, 180, 0) if pose.ok else ((0, 165, 255) if pose.state != LOST else (0, 0, 255))
         cv2.rectangle(img, (0, 0), (img.shape[1], 52), (0, 0, 0), -1)
         cv2.putText(img, f"{self.phase}  SLAM {pose.state_name}  pts {pose.n_points}", (8, 20),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
         cv2.putText(img, f"cmd vx {vx:+.2f} vy {vy:+.2f} wz {wz:+.0f}   [wasd qe, space stop, x finish]", (8, 42),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1)
+        if self.map_view is not None:
+            panel = self.map_view.render(getattr(self.slam, "map_points", None), self.paths, pose.Twc,
+                                         pose.ok, size=img.shape[0], scale=self.scale)
+            img = np.hstack([img, panel])
         cv2.imshow("lekiwi map_run", img)
         self.key = cv2.waitKey(1) & 0xFF
 
@@ -224,31 +248,50 @@ def postprocess(run_dir, scale, T_ref, startup_info, n_saved):
         json.dump(summary, f, indent=2)
 
 
+def plan_run(source_arg, no_robot, front_camera):
+    """Which camera to read and whether to drive the robot. Returns (source_spec, use_robot)."""
+    spec = source_arg or front_camera
+    use_robot = not no_robot and spec in ("lekiwi", front_camera)
+    if spec == "lekiwi" and not use_robot:
+        raise SystemExit("--no-robot needs a camera on this laptop: the 'lekiwi' source comes through the robot. "
+                         "Use --source usb:0 (or set FRONT_CAMERA in config.py).")
+    return spec, use_robot
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--source", default="lekiwi", help="lekiwi | usb:0 | udp:5000 | path/to/video")
+    ap.add_argument("--source", default=None,
+                    help=f"lekiwi | usb:0 | udp:5000 | path/to/video (default: FRONT_CAMERA = {C.FRONT_CAMERA!r})")
+    ap.add_argument("--no-robot", action="store_true", help="don't connect to the robot; move the camera by hand")
     ap.add_argument("--skip-startup", action="store_true", help="no automatic strafe / scale measurement")
-    ap.add_argument("--no-viewer", action="store_true", help="hide the ORB-SLAM3 3D viewer")
+    ap.add_argument("--viewer", action="store_true", help="also open ORB-SLAM3's own Pangolin 3D viewer")
+    ap.add_argument("--no-viewer", action="store_true", help="never open the Pangolin viewer (overrides SLAM_VIEWER)")
+    ap.add_argument("--no-map-view", action="store_true", help="hide the live map panel beside the camera feed")
     args = ap.parse_args()
 
-    use_robot = args.source == "lekiwi"
+    source_spec, use_robot = plan_run(args.source, args.no_robot, C.FRONT_CAMERA)
     C.validate(robot=use_robot)
     run_dir = os.path.join(C.RUNS_DIR, time.strftime("%Y%m%d-%H%M%S"))
     os.makedirs(run_dir, exist_ok=True)
     print(f"[run] output: {run_dir}")
+    print(f"[run] camera: {source_spec}   robot: {'yes, ' + str(C.robot_target()) if use_robot else 'no (move by hand)'}")
 
     robot = slam = source = session = None
     scale, T_ref, info, n_saved = C.SCALE_OVERRIDE, None, {}, None
     try:
         if use_robot:
             from robot_io import LeKiwiIO
-            robot = LeKiwiIO()
+            robot = LeKiwiIO(camera=(source_spec == "lekiwi"))
             robot.connect()
-        slam = SlamBridge(C.MONO_PIPE, C.VOCAB, C.SLAM_SETTINGS, run_dir, viewer=C.SLAM_VIEWER and not args.no_viewer)
-        source = open_source(args.source, slam.width, slam.height, robot=robot)
-        session = Session(source, slam, robot, run_dir)
+        map_every = C.MAP_VIEW_EVERY if (C.MAP_VIEW and not args.no_map_view) else 0
+        slam = SlamBridge(C.MONO_PIPE, C.VOCAB, C.SLAM_SETTINGS, run_dir,
+                          viewer=(C.SLAM_VIEWER or args.viewer) and not args.no_viewer, map_every=map_every)
+        source = open_source(source_spec, slam.width, slam.height, robot=robot)
+        session = Session(source, slam, robot, run_dir, map_view=MapView() if map_every else None)
+        session.scale = scale
         if use_robot and not args.skip_startup:
             scale, T_ref, info = startup(session)
+            session.scale = scale
         teleop(session, robot)
     except (KeyboardInterrupt, FinishRequested):
         print("\n[run] finishing")

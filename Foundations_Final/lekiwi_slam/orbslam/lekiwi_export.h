@@ -22,15 +22,22 @@ public:
             if (p) seen_.insert(p);
     }
 
-    // Writes valid points as ASCII PLY. Call BEFORE SLAM.Shutdown().
-    // Returns the number of points written.
-    size_t writePly(const std::string& path) const {
+    // Current world positions of every remembered point that is still valid. Positions are
+    // re-read each call, so bundle adjustment and loop-closure corrections show up.
+    std::vector<Eigen::Vector3f> snapshot() const {
         std::vector<Eigen::Vector3f> out;
         out.reserve(seen_.size());
         for (auto* p : seen_) {
             if (p->isBad()) continue;
             out.push_back(p->GetWorldPos());
         }
+        return out;
+    }
+
+    // Writes valid points as ASCII PLY. Call BEFORE SLAM.Shutdown().
+    // Returns the number of points written.
+    size_t writePly(const std::string& path) const {
+        const std::vector<Eigen::Vector3f> out = snapshot();
         std::ofstream f(path);
         f << "ply\nformat ascii 1.0\nelement vertex " << out.size()
           << "\nproperty float x\nproperty float y\nproperty float z\nend_header\n";

@@ -57,6 +57,128 @@ def test_bridge():
         assert os.path.exists(os.path.join(d, "map_points.ply"))
         log = open(os.path.join(d, "orbslam.log")).read()
         assert "must go to stderr" in log
+        assert b.map_points is None             # no MAP lines unless asked for
+
+
+def test_bridge_map_stream():
+    with tempfile.TemporaryDirectory() as d:
+        b = SlamBridge(sys.executable, os.path.join(HERE, "fake_mono_pipe.py"), write_settings(d), d, map_every=3)
+        for i in range(12):
+            pose = b.step(np.zeros((H, W), np.uint8))
+            assert pose.seq == i                # MAP lines must not be mistaken for poses
+        # OK from frame 5, so MAP lines come before frames 6 and 9; the last holds 9 points
+        assert b.map_updates == 2, b.map_updates
+        assert b.map_points.shape == (9, 3) and np.isclose(b.map_points[8, 2], 1.08), b.map_points
+        assert b.close() == 3
+
+
+def test_plan_run():
+    p = map_run.plan_run
+    # camera on the Pi (standard wiring)
+    assert p(None, False, "lekiwi") == ("lekiwi", True)
+    assert p("usb:0", False, "lekiwi") == ("usb:0", False)        # another camera: by hand, as before
+    # camera on the laptop, Pi drives the motors
+    assert p(None, False, "usb:0") == ("usb:0", True)
+    assert p(None, True, "usb:0") == ("usb:0", False)              # --no-robot: by hand
+    assert p("usb:1", False, "usb:0") == ("usb:1", False)
+    assert p("run1.mkv", False, "usb:0") == ("run1.mkv", False)
+    try:
+        p(None, True, "lekiwi")
+        raise AssertionError("--no-robot with the lekiwi source should be refused")
+    except SystemExit:
+        pass
+
+
+def test_robot_io_without_camera():
+    from robot_io import LeKiwiIO
+
+    class FakeClient:
+        def __init__(self, seq):
+            self.seq = list(seq)
+
+        def get_observation(self):
+            return self.seq.pop(0) if len(self.seq) > 1 else self.seq[0]
+
+    state = {"x.vel": 0.0, "arm_shoulder_pan.pos": 1.0}
+    io = LeKiwiIO(ip="10.0.0.2", camera=False)
+    io.robot = FakeClient([{}, {}, state])          # host not ready yet, then motor state, no image
+    assert io.observe(timeout=1.0) == state
+    io = LeKiwiIO(ip="10.0.0.2", camera=True)
+    io.robot = FakeClient([state])                  # camera expected but never arrives
+    try:
+        io.observe(timeout=0.2)
+        raise AssertionError("should time out without front frames")
+    except TimeoutError as e:
+        assert "FRONT_CAMERA" in str(e)
+
+
+class FakeLeKiwi:
+    """Stands in for lerobot's LeKiwi (direct USB mode): records actions, counts stop_base calls."""
+
+    def __init__(self):
+        self.actions, self.stops, self.fail_next = [], 0, False
+
+    def get_observation(self):
+        return {"arm_shoulder_pan.pos": 10.0, "arm_gripper.pos": 20.0, "x.vel": 0.0}
+
+    def send_action(self, action):
+        if self.fail_next:
+            self.fail_next = False
+            raise ConnectionError("no status packet")
+        self.actions.append(dict(action))
+
+    def stop_base(self):
+        self.stops += 1
+
+    def disconnect(self):
+        pass
+
+
+def test_robot_io_direct_usb():
+    from robot_io import LeKiwiIO
+
+    C.BASE_WATCHDOG_S = 0.15
+    io = LeKiwiIO(port="/dev/fake-board")
+    assert io.direct and not io.camera              # USB mode never expects frames from a host
+    io.robot = FakeLeKiwi()
+    io.arm_hold = {"arm_shoulder_pan.pos": 10.0}
+    io._start_watchdog()
+    io.send(0.1, 0, 0)
+    a = io.robot.actions[-1]
+    assert a["arm_shoulder_pan.pos"] == 10.0 and a["x.vel"] == C.BASE_SIGN_X * 0.1
+    time.sleep(0.5)                                 # no further commands: the watchdog must stop the base
+    assert io.robot.stops == 1, io.robot.stops
+    io.send(0, 0, 0)                                # standing still: the watchdog stays quiet
+    time.sleep(0.4)
+    assert io.robot.stops == 1, io.robot.stops
+    io.robot.fail_next = True
+    io.send(0.05, 0, 0)                             # a dropped servo reply is skipped, not fatal
+    io.send(0.05, 0, 0)
+    assert io.robot.actions[-1]["x.vel"] == C.BASE_SIGN_X * 0.05
+    fake = io.robot
+    io.disconnect()
+    assert io.robot is None and fake.stops >= 2 and fake.actions[-1]["x.vel"] == 0
+
+
+def test_map_view():
+    from map_view import MapView
+
+    mv = MapView()
+    rng = np.random.default_rng(0)
+    pts = rng.normal(size=(500, 3)).astype(np.float32)
+    T = np.eye(4)
+    T[:3, 3] = (0.5, 0.0, 1.0)
+    paths = [[np.zeros(3), np.array([0.2, 0, 0.5])], [], [np.array([0.3, 0, 0.6]), T[:3, 3]]]
+    for view in range(2):
+        for _ in range(3):                      # the window smooths over frames
+            img = mv.render(pts, paths, T, ok=True, size=240, scale=None if view == 0 else 0.4)
+        assert img.shape == (240, 240, 3) and img.dtype == np.uint8
+        assert (img == (215, 215, 215)).all(axis=2).sum() > 100, "map points not drawn"
+        assert (img == (0, 200, 0)).all(axis=2).any(), "camera marker not drawn"
+        mv.next_view()
+    assert mv.view == "top"
+    empty = mv.render(None, [[]], np.eye(4), ok=False, size=200)   # before SLAM initializes
+    assert empty.shape == (200, 200, 3)
 
 
 class SimWorld:
@@ -132,7 +254,8 @@ def test_startup_and_postprocess():
     sim = SimWorld(true_scale=0.42, slip=0.9, T_bc=T_bc)
 
     with tempfile.TemporaryDirectory() as d:
-        session = map_run.Session(sim, sim, sim, d)
+        from map_view import MapView
+        session = map_run.Session(sim, sim, sim, d, map_view=MapView())   # sim has no map_points
         scale, T_ref, info = map_run.startup(session)
         err = abs(scale - 0.42) / 0.42
         print(f"    recovered scale {scale:.4f} (true 0.42, error {err * 100:.1f}%), info {info}")
@@ -166,7 +289,9 @@ def test_startup_and_postprocess():
 
 
 if __name__ == "__main__":
-    for name in ("test_bridge", "test_startup_and_postprocess"):
+    for name in ("test_bridge", "test_bridge_map_stream", "test_plan_run", "test_robot_io_without_camera",
+                 "test_robot_io_direct_usb", "test_map_view",
+                 "test_startup_and_postprocess"):
         globals()[name]()
         print(f"ok  {name}")
     print("all pipeline tests passed")

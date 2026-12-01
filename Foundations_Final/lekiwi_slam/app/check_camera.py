@@ -19,7 +19,7 @@ from slam_bridge import read_image_size
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--source", default="lekiwi")
+    ap.add_argument("--source", default=C.FRONT_CAMERA, help="lekiwi | usb:0 | ... (default: FRONT_CAMERA)")
     args = ap.parse_args()
 
     robot = None
@@ -30,7 +30,8 @@ def main():
         w, h = 640, 480
     if args.source == "lekiwi":
         if not C.LEKIWI_IP:
-            raise SystemExit("set LEKIWI_IP in app/config.py")
+            raise SystemExit("the 'lekiwi' camera source needs lekiwi_host: set LEKIWI_IP in app/config.py, "
+                             "or plug the camera into this computer and use --source usb:0")
         from robot_io import LeKiwiIO
         robot = LeKiwiIO(dry_run=True)  # never sends motion
         robot.connect()

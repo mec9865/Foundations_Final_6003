@@ -18,7 +18,7 @@ Not in scope yet: object detection, autonomous navigation and grasping. They are
 │   - front + wrist cameras      │      (ZMQ, LeRobot)      │   camera_source      (frames: lekiwi/usb/udp/file)    │
 │   - wheel + arm motors         │ ◄── base vel / arm pos ─ │   slam_bridge.SlamBridge ── stdin: frames ──┐         │
 └────────────────────────────────┘                          │        ▲                                    ▼         │
-                                                            │        └── stdout: POSE lines ── mono_pipe (C++)      │
+                                                            │        └── stdout: POSE + MAP ── mono_pipe (C++)      │
                                                             │                                   └ ORB-SLAM3 lib     │
                                                             │   geometry (scale, floor frame, PLY, top-down PNG)    │
                                                             └───────────────────────────────────────────────────────┘
@@ -29,15 +29,16 @@ The Windows laptop is not used. ORB-SLAM3 only supports Linux.
 
 | File | Language | Responsibility |
 |---|---|---|
-| `orbslam/mono_pipe.cc` | C++ | Links ORB-SLAM3. Reads timestamped grayscale frames on stdin and writes one `POSE` line per frame on stdout. On exit, saves `map_points.ply` and `KeyFrameTrajectory.txt`. |
+| `orbslam/mono_pipe.cc` | C++ | Links ORB-SLAM3. Reads timestamped grayscale frames on stdin and writes one `POSE` line per frame on stdout, plus a `MAP` line of all map points every N frames when asked (`mapstream=N`). On exit, saves `map_points.ply` and `KeyFrameTrajectory.txt`. |
 | `orbslam/mono_live.cc` | C++ | A standalone test: ORB-SLAM3 plus a viewer, reading from a USB camera, a UDP stream or a file. It doesn't use Python. |
 | `orbslam/lekiwi_export.h` | C++ | Collects map points seen while tracking and writes them as PLY. ORB-SLAM3 has no public export for this. |
 | `orbslam/lekiwi_mono.yaml` | YAML | Camera calibration and ORB-SLAM3 settings. Both C++ and Python read it. |
 | `orbslam/setup_orbslam3.sh` | bash | Builds Pangolin and ORB-SLAM3, applies the Ubuntu 22.04/GCC fixes, and adds our two programs to ORB-SLAM3's CMake. |
 | `app/config.py` | Python | Every setting and robot measurement. Nothing else hard-codes values. |
-| `app/robot_io.py` | Python | Wraps LeRobot's `LeKiwiClient`: front frame in, `x.vel`/`y.vel`/`theta.vel` out. The arm is held at the position read when connecting. |
+| `app/robot_io.py` | Python | Wraps LeRobot's `LeKiwiClient`: front frame in, `x.vel`/`y.vel`/`theta.vel` out. The arm is held at the position read when connecting. With `FRONT_CAMERA = "usb:N"` the camera is on the laptop instead, and this only drives the motors. With `LEKIWI_PORT` set (the FOR26 course setup), it drives LeRobot's `LeKiwi` directly over USB serial with no `lekiwi_host`, and runs its own wheel watchdog (`BASE_WATCHDOG_S`). |
 | `app/camera_source.py` | Python | One `read() -> (bgr, ts)` interface for the LeKiwi camera, a USB camera, a UDP stream or a video file. |
-| `app/slam_bridge.py` | Python | Starts `mono_pipe` and implements the pipe protocol. It turns POSE lines into `SlamPose` (4×4 `Twc`, tracking state). |
+| `app/slam_bridge.py` | Python | Starts `mono_pipe` and implements the pipe protocol. It turns POSE lines into `SlamPose` (4×4 `Twc`, tracking state), and MAP lines into `map_points`. |
+| `app/map_view.py` | Python | The live map panel beside the camera feed in `map_run.py`: map points, path and camera, top or side view (`v`). OpenCV only, so it needs no Pangolin/Qt window. |
 | `app/geometry.py` | Python, numpy only | Camera-mount transform, `FloorFrame` (SLAM → metric floor frame), the scale formula, PLY input/output, and the top-down image. |
 | `app/map_run.py` | Python | The main program: connect, run the start-up state machine, drive by keyboard, save and post-process. |
 | `app/preflight.py` | Python | A readiness check: build, libraries, calibration, packages, display, config, network to the Pi, and an ORB-SLAM3 smoke test. |
@@ -57,6 +58,12 @@ ORB-SLAM3 is a C++ library. Its Python bindings are unofficial and fragile, and 
   ```
   - The pose is `Twc` (camera to world) in SLAM units.
   - `state` 2 means OK and 4 means LOST. When the state is 4, ORB-SLAM3 starts a new map with a new world frame, so earlier poses no longer line up.
+- **Optional output**, only when started with `mapstream=N` (`map_run.py` does this for its map panel, `MAP_VIEW_EVERY` in `config.py`):
+  ```
+  MAP n x1 y1 z1 ... xn yn zn
+  ```
+  - Sent every N frames once tracking has been OK, **before** that frame's `POSE` line, so each frame still ends with exactly one `POSE`.
+  - All valid map points so far, in the world frame and SLAM units: the same set that `map_points.ply` gets at the end. Positions are re-read each time, so loop-closure corrections appear.
 - ORB-SLAM3's own log output (`cout`) goes to stderr, which is `orbslam.log`. That keeps stdout carrying only protocol lines.
 - When stdin closes, `mono_pipe` saves its files and prints `DONE n`.
 - Python starts `mono_pipe` in its own session. Ctrl-C therefore reaches only Python, which closes the pipe so the map is saved instead of killed.

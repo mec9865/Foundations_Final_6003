@@ -27,8 +27,7 @@ def main():
     a = ap.parse_args()
     speed = a.speed if a.speed is not None else (20.0 if a.axis == "theta" else C.INIT_STRAFE_SPEED_MPS)
     commanded = speed * a.time
-    if not C.LEKIWI_IP:
-        raise SystemExit("set LEKIWI_IP in app/config.py")
+    C.validate(robot=True)
 
     print(f"Will move {EXPECTED[a.axis]} at {speed} {UNITS[a.axis]}/s for {a.time} s "
           f"= {commanded:.3f} {UNITS[a.axis]} commanded.")

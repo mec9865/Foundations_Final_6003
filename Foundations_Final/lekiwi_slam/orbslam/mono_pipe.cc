@@ -1,13 +1,19 @@
 // mono_pipe: ORB-SLAM3 (monocular) driven over stdin/stdout by a Python program.
 //
 // Usage:
-//   mono_pipe VOCAB SETTINGS OUTDIR [viewer]
+//   mono_pipe VOCAB SETTINGS OUTDIR [viewer] [mapstream=N]
+//     viewer        open ORB-SLAM3's Pangolin viewer
+//     mapstream=N   every N frames, send the current map points (MAP line, below)
 //
 // Protocol (binary in, text out):
 //   stdin,  per frame:  8-byte little-endian double timestamp (seconds, strictly increasing)
 //                       followed by WIDTH*HEIGHT bytes of 8-bit grayscale image (row-major).
 //                       WIDTH/HEIGHT come from Camera.width/height in SETTINGS.
 //   stdout: "READY <W> <H>"                         once, after the vocabulary is loaded
+//           "MAP <n> x1 y1 z1 ... xn yn zn"         only with mapstream=N: every N frames, once
+//                                                   points exist, BEFORE that frame's POSE line.
+//                                                   All valid map points so far, world frame,
+//                                                   SLAM units (same set as map_points.ply).
 //           "POSE <seq> <state> <mapChanged> <nPoints> tx ty tz qw qx qy qz"   once per frame
 //                                                   (camera-to-world pose, Twc)
 //           "DONE <nMapPoints>"                     after stdin closes and results are saved
@@ -21,8 +27,10 @@
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <iostream>
 #include <string>
 
@@ -33,11 +41,23 @@
 
 int main(int argc, char** argv) {
     if (argc < 4) {
-        std::cerr << "usage: mono_pipe VOCAB SETTINGS OUTDIR [viewer]\n";
+        std::cerr << "usage: mono_pipe VOCAB SETTINGS OUTDIR [viewer] [mapstream=N]\n";
         return 1;
     }
     const std::string vocab = argv[1], settings = argv[2], outdir = argv[3];
-    const bool viewer = argc >= 5 && std::string(argv[4]) == "viewer";
+    bool viewer = false;
+    long mapEvery = 0;  // 0 = never send MAP lines
+    for (int i = 4; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "viewer") {
+            viewer = true;
+        } else if (a.rfind("mapstream=", 0) == 0) {
+            mapEvery = std::max(0L, std::atol(a.c_str() + 10));
+        } else {
+            std::cerr << "unknown option " << a << "\n";
+            return 1;
+        }
+    }
 
     cv::FileStorage fs(settings, cv::FileStorage::READ);
     if (!fs.isOpened()) { std::cerr << "cannot open settings " << settings << "\n"; return 1; }
@@ -82,6 +102,13 @@ int main(int argc, char** argv) {
             cloud.add(tracked);
         }
         const int mapChanged = SLAM.MapChanged() ? 1 : 0;
+
+        if (mapEvery > 0 && seq % mapEvery == 0 && everTracked) {
+            const std::vector<Eigen::Vector3f> pts = cloud.snapshot();
+            std::fprintf(proto, "MAP %zu", pts.size());
+            for (const auto& v : pts) std::fprintf(proto, " %.4f %.4f %.4f", v.x(), v.y(), v.z());
+            std::fputc('\n', proto);
+        }
 
         const Sophus::SE3f Twc = Tcw.inverse();
         const Eigen::Vector3f t = Twc.translation();

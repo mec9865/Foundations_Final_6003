@@ -1,10 +1,11 @@
 """Stand-in for the C++ mono_pipe that speaks the same stdin/stdout protocol.
 Used by tests/test_pipeline.py; no ORB-SLAM3 needed.
 
-    python fake_mono_pipe.py SETTINGS OUTDIR
+    python fake_mono_pipe.py SETTINGS OUTDIR [viewer] [mapstream=N]
 
 Reports NOT_INITIALIZED for the first 5 frames, then OK, with the camera moving 1 cm
-(in SLAM units) along x per frame.
+(in SLAM units) along x per frame. With mapstream=N it sends a MAP line before the POSE of
+every N-th frame once tracking has been OK, holding `seq` points (frame seq), like mono_pipe.
 """
 import os
 import struct
@@ -13,6 +14,12 @@ import sys
 
 def main():
     settings, outdir = sys.argv[1], sys.argv[2]
+    map_every = 0
+    for a in sys.argv[3:]:
+        if a.startswith("mapstream="):
+            map_every = int(a.split("=", 1)[1])
+        elif a != "viewer":
+            sys.exit(f"unknown option {a}")
     vals = {}
     for line in open(settings):
         if ":" in line and not line.lstrip().startswith(("#", "%")):
@@ -24,7 +31,7 @@ def main():
     out.write(f"READY {w} {h}\n")
     out.flush()
     stdin = sys.stdin.buffer
-    seq, last_ts = 0, -1.0
+    seq, last_ts, ever_ok = 0, -1.0, False
     while True:
         head = stdin.read(8)
         if len(head) < 8:
@@ -37,6 +44,10 @@ def main():
         last_ts = ts
         state = 1 if seq < 5 else 2
         x = 0.01 * seq
+        ever_ok = ever_ok or state == 2
+        if map_every and seq % map_every == 0 and ever_ok:
+            pts = " ".join(f"{0.1 * i:.4f} 0.0000 {1 + 0.01 * i:.4f}" for i in range(seq))
+            out.write(f"MAP {seq} {pts}\n")
         out.write(f"POSE {seq} {state} 0 {0 if state == 1 else 120} {x:.6f} 0 0 1 0 0 0\n")
         out.flush()
         seq += 1

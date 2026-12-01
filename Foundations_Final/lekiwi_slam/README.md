@@ -83,13 +83,27 @@ It also loads ORB-SLAM3 once as a smoke test, which takes about 30 seconds. Ever
 |---|---|---|---|
 | 1 | Start the host on the Pi | `python -m lerobot.robots.lekiwi.lekiwi_host --robot.id=my_lekiwi` (the module path depends on your LeRobot version) | Host is waiting for a connection |
 | 2 | Camera check (nothing moves) | `python app/check_camera.py` | The size reads `OK`, at least 15 fps, and colours look right (press `r` to compare). If colours only look right after `r`, flip `FRONT_IMAGE_IS_RGB`. |
-| 3 | SLAM on the live camera, you drive | `python app/map_run.py --skip-startup`, then hold `a` or `d` in the camera window to strafe slowly | The window turns from `NOT_INITIALIZED` to green `OK`, and points appear in the 3D viewer. Press `x` to finish. There's no metric map in this mode. |
+| 3 | SLAM on the live camera, you drive | `python app/map_run.py --skip-startup`, then hold `a` or `d` in the camera window to strafe slowly | The window turns from `NOT_INITIALIZED` to green `OK`, and points appear in the map panel beside the camera image. Press `x` to finish. There's no metric map in this mode. |
 | 4 | Base directions and odometry | `python app/check_base.py --axis y` (then `x` and `theta`) | Paste the printed `BASE_SIGN_*` and `ODOM_FACTOR_*` values into `config.py`. Do `y` 2–3 times. |
 | 5 | **Full start-up and mapping run** | `python app/map_run.py` | The robot strafes left until SLAM is `OK`, then strafes 0.4 m right and prints `scale = ...`. Then you drive. |
 | 6 | Finish | Press `x` in the camera window, or Ctrl-C in the terminal | `runs/<time>/` contains `map_points.ply`, `map_points_floor.ply` and `map_topdown.png` |
 
+**Course setup (FOR26): mini PC on the robot, no Pi.** The mini PC is cabled by USB straight to LeKiwi's controller board, and the front camera is plugged into the mini PC. Nothing runs on a Pi, and step 1 of the table is skipped.
+- In `app/config.py`:
+  - set `LEKIWI_PORT` to the board's port from `ls /dev/serial/by-id/`. It's the board with 9 servos (FOR26 HW-Bringup page 2).
+  - keep `FRONT_CAMERA = "usb:0"`. Use `usb:1` or higher if there is another webcam; `v4l2-ctl --list-devices` lists them.
+  - keep `LEKIWI_ID = "lekiwi"`. That's the calibration name used by the course's `recover_calibration.py`.
+- The calibration file must exist. If it's missing, recover it as on FOR26 HW-Bringup page 4.
+- Only one program may use the board. Stop `robot_node` and any `lerobot-*` command first.
+- `python app/preflight.py --robot` opens the board with the motors **off** and reads the servos once. Nothing moves.
+- When a robot program ends, the motors switch off and **the arm goes limp**. Fold the arm into its rest position before starting.
+- With no `lekiwi_host`, there's no host watchdog either. `robot_io` therefore stops the wheels itself if no command arrives for `BASE_WATCHDOG_S` (0.5 s). Keep a hand near the 12 V power switch anyway.
+- To move the camera by hand without the robot, add `--no-robot` to `map_run.py`.
+
+**Pi on the robot, camera plugged into the laptop:** set `LEKIWI_IP` and `FRONT_CAMERA = "usb:0"`, and start `lekiwi_host` without cameras (`--robot.cameras='{}'`).
+
 **If the robot connection is a problem, you can still test SLAM on the camera:**
-- **USB cable:** plug the camera into the laptop and run `python app/map_run.py --source usb:0`.
+- **USB cable:** plug the camera into the laptop and run `python app/map_run.py --source usb:0` (or `--no-robot` if `FRONT_CAMERA` is already `usb:0`).
 - **Standalone C++ test with no Python:**
   ```bash
   ~/slam_ws/ORB_SLAM3/Examples/Monocular/mono_live ~/slam_ws/ORB_SLAM3/Vocabulary/ORBvoc.txt orbslam/lekiwi_mono.yaml 0
@@ -101,6 +115,7 @@ It also loads ORB-SLAM3 once as a smoke test, which takes about 30 seconds. Ever
 - `a` / `d`: strafe left / right
 - `q` / `e`: turn left / right
 - `space`: stop
+- `v`: switch the map panel between top and side view
 - `x` or `Esc`: finish and save
 
 The robot only moves while you hold a key. It stops by itself if tracking is lost.

@@ -28,7 +28,7 @@ REQUIRED = [
     "orbslam/setup_orbslam3.sh", "orbslam/mono_pipe.cc", "orbslam/mono_live.cc", "orbslam/lekiwi_export.h",
     "orbslam/lekiwi_mono.yaml",
     "app/config.py", "app/map_run.py", "app/preflight.py", "app/check_camera.py", "app/check_base.py",
-    "app/robot_io.py", "app/slam_bridge.py", "app/camera_source.py", "app/geometry.py",
+    "app/robot_io.py", "app/slam_bridge.py", "app/map_view.py", "app/camera_source.py", "app/geometry.py",
     "pi/stream_camera.sh", "pi/record_camera.sh",
     "tests/test_geometry.py", "tests/test_pipeline.py", "tests/fake_mono_pipe.py",
 ]
@@ -56,8 +56,11 @@ def placeholder_warnings():
     if re.search(r"^Camera1\.f[xy]:\s*0+\.0\s*$", yaml, re.M):
         warn.append("orbslam/lekiwi_mono.yaml still has fx/fy = 000.0 (fill in the calibration)")
     cfg = open(os.path.join(ROOT, "app/config.py"), encoding="utf-8").read()
-    for key in ("LEKIWI_IP", "CAM_HEIGHT_M", "CAM_TILT_DEG", "CAM_OFFSET_X_M"):
-        if re.search(rf"^{key}\s*=\s*None", cfg, re.M):
+    unset = lambda key: re.search(rf"^{key}\s*=\s*None", cfg, re.M)  # noqa: E731
+    if unset("LEKIWI_PORT") and unset("LEKIWI_IP"):
+        warn.append("app/config.py: neither LEKIWI_PORT nor LEKIWI_IP is set")
+    for key in ("CAM_HEIGHT_M", "CAM_TILT_DEG", "CAM_OFFSET_X_M"):
+        if unset(key):
             warn.append(f"app/config.py: {key} is still None")
     return warn
 

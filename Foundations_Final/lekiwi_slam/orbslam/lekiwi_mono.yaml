@@ -15,16 +15,16 @@ File.version: "1.0"
 
 Camera.type: "PinHole"
 
-Camera1.fx: 000.0
-Camera1.fy: 000.0
-Camera1.cx: 000.0
-Camera1.cy: 000.0
+Camera1.fx: 334.8
+Camera1.fy: 331.8
+Camera1.cx: 325.9
+Camera1.cy: 265.0
 
-Camera1.k1: 0.0
-Camera1.k2: 0.0
-Camera1.p1: 0.0
-Camera1.p2: 0.0
-Camera1.k3: 0.0
+Camera1.k1: 0.0562
+Camera1.k2: -0.1433
+Camera1.p1: 0.0003
+Camera1.p2: -0.0045
+Camera1.k3: 0.0811
 
 Camera.width: 640
 Camera.height: 480

@@ -8,7 +8,8 @@ This project does monocular ORB-SLAM3 mapping for a LeKiwi omni robot. Read [ARC
 
 ## Environment facts
 - **Target machine:** the Linux laptop (Ubuntu 20.04 or 22.04). ORB-SLAM3 doesn't build on Windows. Code is often edited on a Windows laptop where it can't be compiled or run against hardware.
-- **The Pi** runs only LeRobot's `lekiwi_host`. The laptop gets frames and sends base velocities through LeRobot's `LeKiwiClient` (see `app/robot_io.py`).
+- **The robot link** has two modes (see `app/robot_io.py`). In the FOR26 course setup (`LEKIWI_PORT`), the mini PC on the robot is the "laptop". It drives LeRobot's `LeKiwi` directly over USB serial, and the front camera is a USB camera on the mini PC (`FRONT_CAMERA = "usb:0"`). Course docs: https://github.com/lair-research-nyu/FOR26 (Assignment3/HW-Bringup). The other mode (`LEKIWI_IP`) is a Pi running LeRobot's `lekiwi_host`, reached through `LeKiwiClient`.
+- **USB mode has no host watchdog.** `robot_io` runs its own `BASE_WATCHDOG_S` stop, and serializes bus access with a lock. Keep both.
 - **ORB-SLAM3** is built by `orbslam/setup_orbslam3.sh` into `~/slam_ws/ORB_SLAM3`, or `$ORB_SLAM3_DIR`. Our C++ files are copied into its `Examples/Monocular/` and built by its CMake.
 - **Python:** the same environment as LeRobot. `app/geometry.py` must stay numpy-only (cv2 imported lazily) so its tests run anywhere.
 
